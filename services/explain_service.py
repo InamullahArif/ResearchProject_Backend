@@ -57,10 +57,14 @@ def shap_values_for_row(
         explainer = shap.TreeExplainer(clf)
         sv = explainer.shap_values(X_trans)
         if isinstance(sv, list):
+            # older SHAP versions: a list with one array per class -> take the "fraud" class
             v = np.asarray(sv[1] if len(sv) > 1 else sv[0])
         else:
             v = np.asarray(sv)
-        if v.ndim > 1:
+        if v.ndim == 3:
+            # newer SHAP versions: shape (rows, features, classes) -> first row, "fraud" class
+            v = v[0, :, 1] if v.shape[2] > 1 else v[0, :, 0]
+        elif v.ndim > 1:
             v = v[0]
 
         fn = getattr(pre, "get_feature_names_out", None)

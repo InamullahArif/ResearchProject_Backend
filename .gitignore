@@ -53,4 +53,6 @@ hf_models/.cache/
 
 hf_models/
 data/
-models/
+# RAG: generated database and private paper copy
+vectordb/
+knowledge/paper.pdf

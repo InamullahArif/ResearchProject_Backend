@@ -114,24 +114,21 @@ def _score_last_from_history() -> tuple[pd.DataFrame, float, float, float]:
     # DataFrame matches exactly what the model expects.
     # ------------------------------------------------------------------
 
-    # Rename lowercase amount -> Amount if necessary
-    if "amount" in X_last.columns and "Amount" not in X_last.columns:
-        X_last = X_last.rename(columns={"amount": "Amount"})
+    # Which columns does the loaded model expect?
+    expected_cols = list(getattr(inference.model, "feature_names_in_", X_last.columns))
 
-    # Add Time column if missing
-    if "Time" not in X_last.columns:
-        # Use 0 as a placeholder if your model was trained on the Kaggle
-        # credit card dataset where Time is seconds since first transaction.
-        X_last["Time"] = 0.0
-
-    # Get the exact feature order expected by the model
-    expected_cols = list(inference.model.feature_names_in_)
-
-    # Keep only expected columns and create any missing columns with 0
-    X_last = X_last.reindex(columns=expected_cols, fill_value=0.0)
-
-    # Ensure all values are numeric
-    X_last = X_last.apply(pd.to_numeric, errors="coerce").fillna(0.0)
+    if "Amount" in expected_cols and "amount" not in expected_cols:
+        # OLD credit-card model (V1-V28, Time, Amount): rename and force everything to numbers
+        if "amount" in X_last.columns and "Amount" not in X_last.columns:
+            X_last = X_last.rename(columns={"amount": "Amount"})
+        if "Time" not in X_last.columns:
+            X_last["Time"] = 0.0
+        X_last = X_last.reindex(columns=expected_cols, fill_value=0.0)
+        X_last = X_last.apply(pd.to_numeric, errors="coerce").fillna(0.0)
+    else:
+        # NEW pipeline model (from train.py): keep text columns like merchant as text,
+        # because the pipeline's own preprocessing (one-hot encoding) handles them
+        X_last = X_last.reindex(columns=expected_cols)
 
     # Optional debug logging
     logger.info("Model expects columns: %s", expected_cols)
@@ -460,6 +457,63 @@ def create_app() -> FastAPI:
             shap_explanations=shap_list,
             latency_ms=round(latency_ms, 3),
         )
+
+    @application.post("/predict-explain", dependencies=[Depends(verify_api_key)])
+    def predict_explain(tx: Transaction):
+        """
+        Score ONE transaction AND explain the decision in plain English (RAG).
+        Steps: model score -> SHAP reasons -> find matching notes -> AI writes explanation.
+        Needs Ollama running and the vector database built (python rag/ingest.py).
+        """
+        # 1 + 2. Score the transaction and get SHAP reasons (re-uses the endpoint above)
+        scored = predict_single(tx, explain=True)
+
+        # The real values of this transaction's features (e.g. amount=950, hour=3)
+        full_eng = engineer_features(
+            transaction_history.as_dataframe(),
+            CFG.TIME_COL,
+            CFG.USER_COL,
+            CFG.AMOUNT_COL,
+            use_velocity=True,
+        )
+        last = full_eng.tail(1).iloc[0].to_dict()
+        feature_values: dict[str, Any] = {}
+        for name, value in last.items():
+            if isinstance(value, (int, float, np.integer, np.floating)):
+                feature_values[name] = float(value)
+            elif isinstance(value, str):
+                feature_values[name] = value
+
+        # Map the model's risk level to the three decisions in our guidelines
+        decision = {"low": "Accept", "medium": "Monitor", "high": "Alert"}.get(scored.risk_level, "Monitor")
+
+        # 3 + 4. Retrieve notes and write the explanation (imported here so the API
+        # still starts even if Ollama or the vector database are not ready)
+        try:
+            from rag.explainer import explain_decision
+
+            rag_result = explain_decision(
+                decision,
+                scored.fraud_probability,
+                scored.shap_explanations,
+                feature_values,
+            )
+        except Exception as exc:
+            logger.exception("RAG explanation failed")
+            raise HTTPException(
+                status_code=503,
+                detail=f"Explanation service unavailable (is Ollama running?): {exc!s}",
+            ) from exc
+
+        return {
+            "decision": decision,
+            "fraud_probability": scored.fraud_probability,
+            "risk_level": scored.risk_level,
+            "top_factors": rag_result["top_factors"],
+            "explanation": rag_result["explanation"],
+            "sources": rag_result["sources"],
+            "latency_ms": scored.latency_ms,
+        }
 
     @application.post("/reload-models", dependencies=[Depends(verify_api_key)])
     def reload_models():

@@ -12,7 +12,7 @@ class Config:
     # Override path with env FRAUD_MODEL_PATH (absolute, or relative to MODELS_DIR).
     FRAUD_MODEL_FILE: str = "credit_card.pkl"
     # Default CSV for `train.py` / `evaluate.py` / `explain.py` / `ablation.py`
-    TRAIN_CSV: Path = DATA_DIR / "transactions_100.csv"
+    TRAIN_CSV: Path = DATA_DIR / "stress_synthetic.csv"
 
     # Data
     TARGET_COL: str = "is_fraud"     # rename to match your dataset
@@ -28,7 +28,7 @@ class Config:
 
     # Smaller models/scoring_bundle.joblib: only persist best supervised model + omit SHAP RF clone.
     # Set False if you need every model in the API breakdown or tree_pipeline_for_shap in the bundle.
-    SLIM_SCORING_BUNDLE: bool = True
+    SLIM_SCORING_BUNDLE: bool = False
     # zlib level 0–9 for joblib dumps (0 = no compression; 3 is a good size/speed tradeoff)
     JOBLIB_COMPRESS: int = 3
 
